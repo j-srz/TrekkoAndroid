@@ -9,10 +9,12 @@ App Android de turismo hecha con **Kotlin + Jetpack Compose + Firebase**.
 ## Índice
 
 1. [Requisitos](#1-requisitos)
-2. [Cómo correr el proyecto](#2-cómo-correr-el-proyecto)
-3. [Estructura del repositorio](#5-estructura-del-repositorio)
-4. [Flujo de trabajo con Git](#6-flujo-de-trabajo-con-git)
-5. [Equipo y responsabilidades](#7-equipo-y-responsabilidades)
+2. [Cómo correr en local](#2-cómo-correr-en-local)
+3. [Navegación](#3-navegación)
+4. [Estructura del repositorio](#4-estructura-del-repositorio)
+5. [Colecciones de Firestore](#5-colecciones-de-firestore)
+6. [Flujo de trabajo con Git](#6-flujo-de-trabajo-con-git)
+7. [Equipo y responsabilidades](#7-equipo-y-responsabilidades)
 
 ---
 
@@ -23,19 +25,52 @@ App Android de turismo hecha con **Kotlin + Jetpack Compose + Firebase**.
 - Un emulador o un teléfono con depuración USB activada.
 - Git.
 
-## 2. Cómo correr el proyecto
+## 2. Cómo correr en local
 
-```bash
-git clone <URL-DEL-REPOSITORIO>
-cd Trekko
+La entrega actual funciona sin Firebase: **no necesitas `google-services.json`**.
+
+1. Abre la carpeta del proyecto en Android Studio y espera a que termine la sincronización de Gradle.
+2. Selecciona un emulador o teléfono y presiona **Run ▶**.
+
+Por terminal:
+
+```powershell
+.\gradlew.bat :app:assembleDebug
+.\gradlew.bat :app:testDebugUnitTest
 ```
 
-1. Abre la carpeta con Android Studio y espera a que termine la sincronización de Gradle.
-2. Coloca el archivo `google-services.json` en `app/` (ver sección 3).
-3. Selecciona un emulador o teléfono y presiona **Run ▶**.
+APK: `app\build\outputs\apk\debug\app-debug.apk`.
 
+### Flags
 
-## 3. Estructura del repositorio
+| Flag | Valor local | Significado |
+|---|---|---|
+| `USE_FAKE_DATA` | `true` | Auth local y repositorios fake |
+| `MAP_ENABLED` | `false` | Mapa apagado |
+
+### Cuenta demo local
+
+| Campo | Valor |
+|---|---|
+| Correo | `demo@trekko.mx` |
+| Contraseña | `trekko123` |
+
+> Cuando se conecte Firebase: coloca `google-services.json` en `app/`, aplica el plugin `google-services` y cambia `USE_FAKE_DATA` a `false`.
+
+## 3. Navegación
+
+La app usa **Jetpack Navigation 3**. Las rutas son claves `NavKey` con `@Serializable` en `navigation/Routes.kt`; no se navega con strings.
+
+| Pestaña | Clave |
+|---|---|
+| Inicio | `HomeRoute` |
+| Directorio | `CatalogRoute` |
+| Itinerarios | `ItinerariesRoute` |
+| Cuenta | `ProfileRoute` |
+
+Cada pestaña conserva su propia pila de navegación.
+
+## 4. Estructura del repositorio
 
 ```text
 Trekko/
@@ -44,8 +79,11 @@ Trekko/
 │   ├── navigation/                (Integrante 1)
 │   ├── auth/                      (Integrante 1)
 │   ├── di/                        (Integrante 1)
+│   ├── common/                    (tema y utilidades: Integrante 1)
 │   ├── data/
 │   │   ├── model/                 (contrato de datos: Integrantes 4 y 1)
+│   │   ├── repository/            (interfaces: Integrante 1)
+│   │   ├── fake/                  (datos demo: Integrante 1)
 │   │   ├── remote/                (Firestore)
 │   │   └── local/                 (Room: Integrante 3)
 │   ├── ui/                        (tema y componentes: Integrante 5)
@@ -63,23 +101,211 @@ Trekko/
 
 **Archivos compartidos** (`build.gradle.kts`, `libs.versions.toml`, `AndroidManifest.xml`, rutas de navegación): solo los modifica el Integrante 1. Si necesitas una dependencia o un permiso nuevo, pídelo explicando qué librería y para qué.
 
-### Colecciones de Firestore
+## 5. Colecciones de Firestore
 
-| Colección | Campos principales |
+### Principios del modelo
+
+1. Firestore es documental: las relaciones se representan con IDs.
+2. Room es la fuente local de verdad; la UI lee Room y Firestore actualiza Room.
+3. Las paradas guardan un snapshot del POI para mostrarse sin consultar `pois`.
+4. Los hospedajes no tienen colección propia: son POIs con `categoriaId = "hospedaje"`.
+5. La calificación es un campo plano; no hay módulo de reseñas en el MVP.
+6. Los favoritos son IDs en `users.savedIds[]`; no se duplican documentos.
+7. Los IDs son estables para permitir seed idempotente y enlaces profundos.
+8. Los arrays tienen límite: 40 paradas, 10 fotos, 10 intereses y 200 favoritos.
+
+### `users/{uid}`
+
+Documento privado del usuario. El ID es el UID de Firebase Auth.
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `nombre` | string | Sí | `Javier Delgado` | 2–80 caracteres, sin HTML |
+| `correo` | string | Sí | `javier@trekko.mx` | Correo válido, minúsculas, inmutable |
+| `modo` | string | Sí | `explorador` | `explorador`, `creador`, `anfitrion`; MVP solo explorador |
+| `savedIds` | array&lt;string&gt; | No | `["poi-presa-calles", "route-sjg-2-dias"]` | Máx. 200; sin duplicados; prefijo `poi-` o `route-` |
+| `fechaCreacion` | timestamp | Sí | `2026-11-20T10:00:00Z` | `serverTimestamp()` |
+| `fechaActualizacion` | timestamp | Sí | `2026-11-28T18:00:00Z` | `serverTimestamp()` |
+
+- `correo` y `modo` no se editan desde la app.
+- `savedIds` se actualiza con `arrayUnion` y `arrayRemove`.
+- El contador de guardados se calcula con `savedIds.size()`, no se almacena.
+
+### `categories/{id}`
+
+Catálogo administrado. Solo lectura para la app.
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `nombre` | string | Sí | `Naturaleza` | Único, 3–40 caracteres |
+| `icono` | string | Sí | `forest` | Clave de icono Material |
+| `orden` | int | Sí | `1` | 1–99; orden de chips |
+| `activo` | boolean | Sí | `true` | Solo activas se muestran |
+
+Categorías del MVP:
+
+| ID | Nombre | Icono | Orden |
+|---|---|---|---|
+| `naturaleza` | Naturaleza | `forest` | 1 |
+| `aventura` | Aventura | `hiking` | 2 |
+| `cultura` | Cultura | `museum` | 3 |
+| `gastronomia` | Gastronomía | `restaurant` | 4 |
+| `hospedaje` | Hospedaje | `hotel` | 5 |
+
+### `municipalities/{id}`
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `nombre` | string | Sí | `San José de Gracia` | 3–60 caracteres |
+| `estado` | string | Sí | `Aguascalientes` | Texto |
+| `latitud` | double | Sí | `22.1500` | −90 a 90 |
+| `longitud` | double | Sí | `-102.4167` | −180 a 180 |
+| `activo` | boolean | Sí | `true` | Solo activos |
+| `orden` | int | Sí | `4` | 1–99 |
+
+Municipios del MVP: `ags` (Aguascalientes), `cal` (Calvillo), `asientos` (Real de Asientos), `sjg` (San José de Gracia), `pab` (Pabellón de Hidalgo).
+
+### `pois/{id}`
+
+Colección única para naturaleza, aventura, cultura, gastronomía y **hospedaje**.
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `nombre` | string | Sí | `Presa Plutarco Elías Calles` | 2–120 caracteres |
+| `categoriaId` | string | Sí | `naturaleza` | ID existente y activo |
+| `municipioId` | string | Sí | `sjg` | ID existente y activo |
+| `descripcion` | string | Sí | `Un paisaje de agua y horizonte abierto...` | 20–600 caracteres |
+| `direccion` | string | Sí | `Presa Calles, San José de Gracia` | 5–200 caracteres |
+| `latitud` | double | Sí | `22.1400` | −90 a 90 |
+| `longitud` | double | Sí | `-102.4300` | −180 a 180 |
+| `horario` | string | Sí | `Mar a dom 8:00–17:00` | 3–120 caracteres |
+| `costo` | double | Sí | `40.0` | ≥ 0; MXN |
+| `unidadCosto` | string | Sí | `promedio` | `promedio`, `/ persona`, `/ noche`, `/ grupo`, `Gratis` |
+| `duracionEstimadaMin` | int | Sí | `120` | ≥ 0; hospedaje = 0 |
+| `telefono` | string | No | `4491234567` | 10 dígitos o E.164 |
+| `whatsapp` | string | No | `524491234567` | 10–15 dígitos con lada país |
+| `fotos` | array&lt;string&gt; | No | `["https://.../presa.webp"]` | Máx. 10; URLs https |
+| `calificacion` | double | Sí | `4.5` | 0–5; un decimal; 0 = sin calificación |
+| `autorNombre` | string | No | `Javier Delgado` | 0–80 caracteres; vacío si no aplica |
+| `autorHandle` | string | No | `@soyJavierDelgado` | `^@[A-Za-z0-9._]{3,30}$` o vacío |
+| `publicado` | boolean | Sí | `true` | Solo publicados visibles |
+| `destacado` | boolean | No | `true` | Alimenta Inicio |
+| `creadoEn` | timestamp | Sí | `2026-11-20T10:00:00Z` | `serverTimestamp()` |
+| `actualizadoEn` | timestamp | Sí | `2026-11-28T18:00:00Z` | `serverTimestamp()` |
+
+- Hospedaje: `categoriaId = "hospedaje"`, `unidadCosto = "/ noche"` y `duracionEstimadaMin = 0`.
+- `costo = 0` exige `unidadCosto = "Gratis"`.
+
+### `routes/{id}`
+
+Plantilla pública de recorrido. ID estable `route-<slug>`.
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `titulo` | string | Sí | `San José de Gracia en 2 días` | 2–120 caracteres |
+| `descripcion` | string | Sí | `Dos días entre el pueblo, la presa y los cañones...` | 20–800 caracteres |
+| `categoriaId` | string | Sí | `naturaleza` | ID existente |
+| `municipioId` | string | Sí | `sjg` | ID existente |
+| `dias` | int | Sí | `2` | 1–15 |
+| `duracionMin` | int | Sí | `900` | ≥ 1; incluye traslados y esperas |
+| `duracionMaxMin` | int | No | `1200` | ≥ `duracionMin`; rango estimado |
+| `costoTotal` | double | Sí | `320.0` | ≥ 0; paradas + traslados estimados |
+| `calificacion` | double | Sí | `4.6` | 0–5 |
+| `autorNombre` | string | Sí | `Javier Delgado` | 2–80 caracteres |
+| `autorHandle` | string | Sí | `@soyJavierDelgado` | `^@[A-Za-z0-9._]{3,30}$` |
+| `portadaUrl` | string | Sí | `https://.../sjg-2-dias.webp` | URL https |
+| `paradas` | array&lt;map&gt; | Sí | Ver estructura de `paradas[]` | 2–40; al menos una por día |
+| `tipo` | string | Sí | `trekko_original` | `trekko_original`, `comunitaria` |
+| `publicado` | boolean | Sí | `true` | Solo publicadas |
+| `creadoEn` | timestamp | Sí | `2026-11-20T10:00:00Z` | `serverTimestamp()` |
+| `actualizadoEn` | timestamp | Sí | `2026-11-28T18:00:00Z` | `serverTimestamp()` |
+
+### `itineraries/{id}`
+
+Copia privada del usuario.
+
+IDs recomendados:
+
+```text
+iti_<uid>_<routeId>_<yyyyMMdd>
+iti_<uid>_<epochMillis>
+```
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `userId` | string | Sí | `uid_demo_001` | Igual a `request.auth.uid` |
+| `routeId` | string/null | No | `route-sjg-2-dias` | `null` si es generado |
+| `titulo` | string | Sí | `San José de Gracia en 2 días` | 2–120 caracteres |
+| `descripcion` | string | No | `Dos días entre el pueblo...` | ≤ 800 caracteres |
+| `municipioId` | string | Sí | `sjg` | ID existente |
+| `fecha` | timestamp | Sí | `2026-12-05T09:00:00Z` | Fecha de inicio |
+| `dias` | int | Sí | `2` | 1–15 |
+| `presupuesto` | double | Sí | `1200.0` | ≥ 0 |
+| `intereses` | array&lt;string&gt; | No | `["naturaleza", "cultura"]` | Máx. 10; IDs de categoría |
+| `paradas` | array&lt;map&gt; | Sí | Ver estructura de `paradas[]` | 1–40; snapshot |
+| `costoTotal` | double | Sí | `320.0` | ≥ 0 |
+| `duracionTotalMin` | int | Sí | `900` | ≥ 0 |
+| `origen` | string | Sí | `ruta` | `ruta`, `generado` |
+| `offlinePackStatus` | string | Sí | `descargado` | `descargado`, `pendiente`, `no_descargado` |
+| `creadoEn` | timestamp | Sí | `2026-11-28T18:00:00Z` | `serverTimestamp()` |
+| `actualizadoEn` | timestamp | Sí | `2026-11-28T18:00:00Z` | `serverTimestamp()` |
+
+### Estructura compartida de `paradas[]`
+
+Se usa igual en `routes` y `itineraries`. En rutas es la plantilla; en itinerarios es el snapshot personal.
+
+| Campo | Tipo | Oblig. | Ejemplo | Validación |
+|---|---|---|---|---|
+| `poiId` | string | Sí | `poi-centro-sjg` | ID existente; prefijo `poi-` |
+| `dia` | int | Sí | `1` | 1–`dias` |
+| `orden` | int | Sí | `1` | ≥ 1; único por día |
+| `horaInicio` | string | Sí | `09:00` | Formato `HH:mm` entre 00:00 y 23:59 |
+| `duracionMin` | int | Sí | `90` | > 0 |
+| `costo` | double | Sí | `0.0` | ≥ 0 |
+| `poiNombre` | string | Sí | `Centro de San José de Gracia` | 2–120 caracteres |
+| `poiDescripcion` | string | No | `Desayuno local y plaza principal.` | ≤ 400 caracteres |
+| `poiFoto` | string | No | `https://.../centro.webp` | URL https o vacío |
+| `latitud` | double | Sí | `22.15` | −90 a 90 |
+| `longitud` | double | Sí | `-102.4167` | −180 a 180 |
+| `nota` | string | No | `Punto de encuentro` | ≤ 200 caracteres |
+
+Reglas de integridad:
+
+- `dias = max(paradas[].dia)`.
+- Cada día debe tener al menos una parada.
+- `orden` inicia en 1 y no se repite dentro del mismo día.
+- Las horas deben ser coherentes dentro del mismo día.
+- El snapshot debe permitir renderizar la parada sin consultar `pois`.
+
+### Guardados (`savedIds[]`)
+
+- Un favorito es un ID de POI (`poi-...`) o de ruta (`route-...`).
+- Máximo 200 IDs, sin duplicados.
+- Se actualiza con `arrayUnion` para guardar y `arrayRemove` para quitar.
+- Las bajas locales se respetan aunque el remoto haga `arrayUnion`.
+- El contador se calcula con `savedIds.size()`.
+- En Room se normaliza en `saved_items` con `itemType = poi` o `route`.
+- “Guardar itinerario” crea un documento en `itineraries`; no usa `savedIds`.
+- Si un POI o ruta guardada ya no existe, la tarjeta muestra “Ya no disponible” y permite quitarla.
+
+### Consultas del MVP
+
+| Pantalla | Consulta |
 |---|---|
-| `users/{uid}` | nombre, correo, modo, fechaCreacion |
-| `categories/{id}` | nombre, icono |
-| `municipalities/{id}` | nombre, latitud, longitud |
-| `pois/{id}` | nombre, categoriaId, municipioId, descripcion, direccion, latitud, longitud, horario, costo, duracionEstimadaMin, telefono, whatsapp, fotos[], publicado |
-| `routes/{id}` | nombre, municipioId, poiIds[], costoTotal, duracionTotal |
-| `itineraries/{id}` | userId, municipioId, fecha, presupuesto, intereses[], paradas[], costoTotal, duracionTotalMin, creadoEn, actualizadoEn |
+| Inicio — destacados | `pois` where `publicado == true` and `destacado == true` order by `nombre` |
+| Inicio — hospedajes | `pois` where `publicado == true` and `categoriaId == "hospedaje"` |
+| Inicio — rutas | `routes` where `publicado == true` order by `calificacion desc` |
+| Directorio | `pois` where `publicado == true` + filtros compatibles; texto en Room |
+| Mis itinerarios | `itineraries` where `userId == auth.uid` order by `actualizadoEn desc` |
 
+> Firestore no soporta `contains`; el filtro de texto se resuelve en Room. Los índices compuestos viven en `firebase/firestore.indexes.json`.
 
-## 4. Flujo de trabajo con Git
+## 6. Flujo de trabajo con Git
 
 - **`main` siempre debe compilar.** Nadie hace push directo a `main`.
 - Una rama por tarea: `feature/<integrante>-<tarea>`, por ejemplo `feature/i2-filtros-directorio`.
 
+Rutina diaria:
 
 ```bash
 git checkout main
@@ -89,11 +315,26 @@ git merge main
 ```
 
 Commits pequeños y frecuentes con mensajes claros:
-    - `feat(catalog): agrega filtro por municipio`
-    - `fix(auth): corrige cierre de sesión`
 
+- `feat(catalog): agrega filtro por municipio`
+- `fix(auth): corrige cierre de sesión`
 
-## 5. Equipo y responsabilidades
+Al terminar una tarea, sube la rama y abre un **Pull Request** hacia `main` con qué cambia y cómo probarlo. El Integrante 1 revisa y mezcla los PRs de los demás; el Integrante 5 revisa los del Integrante 1. Quien revisa confirma que el proyecto compila.
+
+**Para evitar conflictos:**
+
+- Trabaja solo dentro de tus carpetas.
+- No reformatees archivos completos ni muevas archivos de otras personas.
+- Si hay conflicto, resuélvelo con la persona dueña del archivo.
+
+**Una tarea está terminada cuando:**
+
+- [ ] Compila y se probó en emulador o teléfono.
+- [ ] Su PR fue revisado por otra persona y mezclado a `main`.
+- [ ] Maneja los casos de cargando, vacío, error y sin internet.
+- [ ] No deja contraseñas, claves ni datos personales en código ni logs.
+
+## 7. Equipo y responsabilidades
 
 | Integrante | Nombre | No. Ctrl. | Rol | Carpetas propias | Suplente |
 | :---: | :--- | :---: | :--- | :--- | :---: |
@@ -101,4 +342,4 @@ Commits pequeños y frecuentes con mensajes claros:
 | 2 | Jiménez Saldivar Edgar Miguel | 23151211 | Catálogo: directorio, filtros, ficha de lugar, contacto, mapa | `feature/catalog/`, `feature/map/` | 3 |
 | 3 | Luna Hernández Jonathan Elías | 21151088 | Itinerarios y modo sin conexión (Room) | `feature/itineraries/`, `data/local/` | 2 |
 | 4 | Garcia Castorena Jose Guadalupe | 24150042 | Firebase: configuración, datos de prueba y reglas | `firebase/`, `scripts/seed/` | 1 |
-| 5 | Almonaci Miranda Harold Isai | 24150239 | Diseño, Inicio, Perfil, pruebas y entrega | `ui/`, `feature/home/`, `feature/profile/`, `docs/` | 1 |
+| 5 | Almonaci Miranda Harold Isai | 24150239 | Diseño, Inicio, Cuenta, pruebas y entrega | `ui/`, `feature/home/`, `feature/profile/`, `docs/` | 1 |
